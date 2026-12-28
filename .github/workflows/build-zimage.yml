@@ -9,7 +9,7 @@ on:
         default: ""
 
 jobs:
-  inspect-and-test:
+  build-zimage:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout builder repo
@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential flex git \
-            libncurses-dev libssl-dev lzop unzip zip curl
+            libncurses5-dev libssl-dev lzop unzip zip curl python3
 
       - name: Clone ARM32 GCC 4.9 toolchain
         run: |
@@ -34,23 +34,87 @@ jobs:
           fi
           git clone --depth=1 https://github.com/naimrlet/android_kernel_samsung_j2xlte.git ~/kernel-j2xlte
 
-      - name: Inspect Smart Glow files in j2xlte
+      - name: Port Smart Glow (AN30259A) driver into sharkls
         run: |
-          cd ~/kernel-j2xlte
-          echo "=== FILES NAMED SMARTGLOW / LED ==="
-          find drivers/ include/ arch/arm/ -iname "*glow*" -o -iname "*smart*" 2>/dev/null | head -n 40
-          echo "=== GREP SMARTGLOW IN DRIVERS & INCLUDE ==="
-          grep -rn -i "smartglow" drivers/ include/ 2>/dev/null | head -n 80 || true
-          echo "=== GREP SMARTGLOW IN DTS ==="
-          grep -rn -i -A 20 "smartglow" arch/arm/boot/dts/ 2>/dev/null | head -n 80 || true
-          echo "=== LED CONFIGS IN J2XLTE DEFCONFIGS ==="
-          grep -rn -iE "SMARTGLOW|LEDS_" arch/arm/configs/ 2>/dev/null | grep -i "j2" | head -n 40 || true
+          set -e
+          J2=~/kernel-j2xlte
+          J3=~/kernel-j3xlte
 
-      - name: Test baseline zImage compile (sharkls + j3xlte_config)
+          # 1. Copy driver source & tuning header
+          cp "$J2/drivers/leds/leds-an30259a-smartglow.c" "$J3/drivers/leds/"
+          cp "$J2/drivers/leds/leds-an30259a-smartglow_tuning.h" "$J3/drivers/leds/"
+
+          # 2. Copy any an30259a / smartglow headers from include/ if present
+          cd "$J2"
+          find include/ -iname "*an30259a*" -o -iname "*smartglow*" | while read -r hdr; do
+            if [ -f "$hdr" ]; then
+              echo "Copying header: $hdr"
+              mkdir -p "$J3/$(dirname "$hdr")"
+              cp "$hdr" "$J3/$hdr"
+            fi
+          done
+
+          # 3. Detect exact Makefile line & CONFIG_* symbol from j2xlte
+          MK_LINE=$(grep "leds-an30259a-smartglow" "$J2/drivers/leds/Makefile" | head -n 1)
+          echo "Detected Makefile line: $MK_LINE"
+          CFG=$(echo "$MK_LINE" | sed -n 's/.*$(\(CONFIG_[A-Za-z0-9_]*\)).*/\1/p')
+          if [ -z "$CFG" ]; then
+            CFG="CONFIG_LEDS_SMARTGLOW_AN30259A"
+            MK_LINE="obj-\$(${CFG}) += leds-an30259a-smartglow.o"
+          fi
+          echo "Detected config symbol: $CFG"
+          echo "SMARTGLOW_CFG=$CFG" >> "$GITHUB_ENV"
+
+          # 4. Wire into sharkls drivers/leds/Makefile
+          if ! grep -q "leds-an30259a-smartglow" "$J3/drivers/leds/Makefile"; then
+            echo "$MK_LINE" >> "$J3/drivers/leds/Makefile"
+          fi
+
+          # 5. Wire into sharkls drivers/leds/Kconfig
+          SYM="${CFG#CONFIG_}"
+          python3 - "$J3/drivers/leds/Kconfig" "$SYM" << 'PYEOF'
+          import sys
+          kconfig_path, sym = sys.argv[1], sys.argv[2]
+          with open(kconfig_path, "r") as f:
+              text = f.read()
+          if f"config {sym}" not in text:
+              entry = (
+                  f"\nconfig {sym}\n"
+                  f"\tbool \"LED Support for Samsung Smart Glow AN30259A\"\n"
+                  f"\tdepends on LEDS_CLASS && I2C\n"
+                  f"\tdefault y\n"
+              )
+              target = "if NEW_LEDS\n"
+              if target in text:
+                  text = text.replace(target, target + entry, 1)
+              else:
+                  text += entry
+              with open(kconfig_path, "w") as f:
+                  f.write(text)
+          PYEOF
+
+          # 6. Check if any other files in j2xlte reference this CONFIG symbol
+          echo "=== Other references to $SYM in j2xlte ==="
+          grep -rn "$SYM" "$J2/drivers/" "$J2/arch/arm/" "$J2/include/" 2>/dev/null | head -n 30 || true
+
+      - name: Configure and compile zImage
         run: |
+          set -e
           cp "$GITHUB_WORKSPACE/j3xlte_config" ~/kernel-j3xlte/.config
+          echo "${SMARTGLOW_CFG}=y" >> ~/kernel-j3xlte/.config
+
           export ARCH=arm
           export CROSS_COMPILE="$HOME/gcc49/bin/arm-linux-androideabi-"
+
           make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" olddefconfig
+          grep -i "SMARTGLOW" ~/kernel-j3xlte/.config
           make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" -j$(nproc) zImage
+
           ls -lh ~/kernel-j3xlte/arch/arm/boot/zImage
+          ls -lh ~/kernel-j3xlte/drivers/leds/leds-an30259a-smartglow.o
+
+      - name: Upload zImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zImage-smartglow
+          path: ~/kernel-j3xlte/arch/arm/boot/zImage
