@@ -60,12 +60,15 @@ def main() -> None:
         dt_blk = b""
 
     raw_tail = buf[off:]
-    if raw_tail == b"\x00" * len(raw_tail):
-        tail = b""  # Drop zero-only padding from raw partition dumps
-    elif raw_tail.startswith(b"SEANDROIDENFORCE") and raw_tail[16:] == b"\x00" * (len(raw_tail) - 16):
+    if raw_tail == b"\x00" * len(raw_tail) or raw_tail == b"\xff" * len(raw_tail):
+        tail = b""  # Drop empty padding from raw partition dumps
+    elif raw_tail.startswith(b"SEANDROIDENFORCE"):
+        extra = raw_tail[16:]
+        print(f"tail extra  : {len(extra)} leftover partition bytes dropped (first 16B: {extra[:16]!r})")
         tail = b"SEANDROIDENFORCE"
     else:
         tail = raw_tail
+
 
     if len(new_zimage) < 0x30 or struct.unpack_from("<I", new_zimage, 0x24)[0] != 0x016F2818:
         print("WARNING: new zImage lacks ARM32 zImage magic (0x016f2818) at 0x24 — double-check the file.")
