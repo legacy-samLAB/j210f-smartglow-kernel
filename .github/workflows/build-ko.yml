@@ -67,13 +67,17 @@ jobs:
 
           cat << 'EOF' > "$MOD/Makefile"
           obj-m += leds-an30259a-smartglow.o
-          ccflags-y += -I$(src) -I$(src)/include
+          ccflags-y += -fno-pic -I$(src) -I$(src)/include
           EOF
 
           export ARCH=arm
           export CROSS_COMPILE="$HOME/gcc49/bin/arm-linux-androideabi-"
-          make -C ~/kernel-j3xlte M="$MOD" HOSTCFLAGS="-fcommon" modules
+          make -C ~/kernel-j3xlte M="$MOD" HOSTCFLAGS="-fcommon" KCFLAGS="-fno-pic" modules
 
+          if "$HOME/gcc49/bin/arm-linux-androideabi-nm" -u "$MOD/leds-an30259a-smartglow.ko" | grep -q "_GLOBAL_OFFSET_TABLE_"; then
+            echo "ERROR: _GLOBAL_OFFSET_TABLE_ still present"; exit 1
+          fi
+          echo "OK: no _GLOBAL_OFFSET_TABLE_ reference"
           strings "$MOD/leds-an30259a-smartglow.ko" | grep -E "^vermagic="
           ls -lh "$MOD/leds-an30259a-smartglow.ko"
 
