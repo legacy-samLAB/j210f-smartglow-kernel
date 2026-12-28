@@ -44,18 +44,22 @@ jobs:
           cp "$J2/drivers/leds/leds-an30259a-smartglow.c" "$J3/drivers/leds/"
           cp "$J2/drivers/leds/leds-an30259a-smartglow_tuning.h" "$J3/drivers/leds/"
 
-          # 2. Copy any an30259a / smartglow headers from include/ if present
+          # 2. Copy any an30259a / smartglow headers (skip committed include/config artifacts)
           cd "$J2"
-          find include/ -iname "*an30259a*" -o -iname "*smartglow*" | while read -r hdr; do
-            if [ -f "$hdr" ]; then
-              echo "Copying header: $hdr"
-              mkdir -p "$J3/$(dirname "$hdr")"
-              cp "$hdr" "$J3/$hdr"
-            fi
+          find include/ -path "include/config" -prune -o -type f \( -iname "*an30259a*" -o -iname "*smartglow*" \) -print | while read -r hdr; do
+            echo "Copying header: $hdr"
+            mkdir -p "$J3/$(dirname "$hdr")"
+            cp "$hdr" "$J3/$hdr"
           done
 
-          # 3. Detect exact Makefile line & CONFIG_* symbol from j2xlte
-          MK_LINE=$(grep "leds-an30259a-smartglow" "$J2/drivers/leds/Makefile" | head -n 1)
+          # 3. Inspect driver includes & DT compatible strings
+          echo "=== Driver includes ==="
+          grep -n "^#include" "$J3/drivers/leds/leds-an30259a-smartglow.c" || true
+          echo "=== Driver compatible / sec_class refs ==="
+          grep -nE "compatible|of_match_table|sec_class|sec_device_create" "$J3/drivers/leds/leds-an30259a-smartglow.c" | head -n 30 || true
+
+          # 4. Detect exact Makefile line & CONFIG_* symbol from j2xlte
+          MK_LINE=$(grep "leds-an30259a-smartglow" "$J2/drivers/leds/Makefile" | head -n 1 || true)
           echo "Detected Makefile line: $MK_LINE"
           CFG=$(echo "$MK_LINE" | sed -n 's/.*$(\(CONFIG_[A-Za-z0-9_]*\)).*/\1/p')
           if [ -z "$CFG" ]; then
@@ -65,12 +69,12 @@ jobs:
           echo "Detected config symbol: $CFG"
           echo "SMARTGLOW_CFG=$CFG" >> "$GITHUB_ENV"
 
-          # 4. Wire into sharkls drivers/leds/Makefile
+          # 5. Wire into sharkls drivers/leds/Makefile
           if ! grep -q "leds-an30259a-smartglow" "$J3/drivers/leds/Makefile"; then
             echo "$MK_LINE" >> "$J3/drivers/leds/Makefile"
           fi
 
-          # 5. Wire into sharkls drivers/leds/Kconfig
+          # 6. Wire into sharkls drivers/leds/Kconfig
           SYM="${CFG#CONFIG_}"
           python3 - "$J3/drivers/leds/Kconfig" "$SYM" << 'PYEOF'
           import sys
@@ -93,7 +97,7 @@ jobs:
                   f.write(text)
           PYEOF
 
-          # 6. Check if any other files in j2xlte reference this CONFIG symbol
+          # 7. Check other references to this CONFIG symbol in j2xlte
           echo "=== Other references to $SYM in j2xlte ==="
           grep -rn "$SYM" "$J2/drivers/" "$J2/arch/arm/" "$J2/include/" 2>/dev/null | head -n 30 || true
 
@@ -108,7 +112,23 @@ jobs:
 
           make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" olddefconfig
           grep -i "SMARTGLOW" ~/kernel-j3xlte/.config
-          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" -j$(nproc) zImage
+
+          set +e
+          set -o pipefail
+          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" -j$(nproc) zImage 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "=== PARALLEL BUILD FAILED (exit $RC) - RUNNING -j1 TO SHOW EXACT ERROR ==="
+            make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" -j1 zImage 2>&1 | tee "$GITHUB_WORKSPACE/build-j1.log"
+            RC=$?
+          fi
+          set -e
+
+          if [ "$RC" -ne 0 ]; then
+            echo "=== EXTRACTED ERRORS ==="
+            grep -nE "error:|fatal error:|undefined reference|No rule to make target|Error [0-9]" "$GITHUB_WORKSPACE/build-j1.log" | head -n 40 || true
+            exit "$RC"
+          fi
 
           ls -lh ~/kernel-j3xlte/arch/arm/boot/zImage
           ls -lh ~/kernel-j3xlte/drivers/leds/leds-an30259a-smartglow.o
@@ -118,3 +138,11 @@ jobs:
         with:
           name: zImage-smartglow
           path: ~/kernel-j3xlte/arch/arm/boot/zImage
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: ${{ github.workspace }}/build*.log
+          if-no-files-found: ignore
