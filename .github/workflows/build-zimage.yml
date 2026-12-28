@@ -40,25 +40,45 @@ jobs:
           J2=~/kernel-j2xlte
           J3=~/kernel-j3xlte
 
-          # 1. Copy driver source & tuning header
+          echo "=== All an30259a / smartglow files in j2xlte ==="
+          find "$J2" \( -path "$J2/.git" -o -path "$J2/include/config" -o -path "$J2/include/generated" \) -prune -o \
+            -type f \( -iname "*an30259a*" -o -iname "*smartglow*" \) -print | tee /tmp/sg_files.txt
+
+          # 1. Copy driver source
           cp "$J2/drivers/leds/leds-an30259a-smartglow.c" "$J3/drivers/leds/"
-          cp "$J2/drivers/leds/leds-an30259a-smartglow_tuning.h" "$J3/drivers/leds/"
 
-          # 2. Copy any an30259a / smartglow headers (skip committed include/config artifacts)
-          cd "$J2"
-          find include/ -path "include/config" -prune -o -type f \( -iname "*an30259a*" -o -iname "*smartglow*" \) -print | while read -r hdr; do
-            echo "Copying header: $hdr"
-            mkdir -p "$J3/$(dirname "$hdr")"
-            cp "$hdr" "$J3/$hdr"
-          done
+          # 2. Copy every matching .h file to BOTH its relative path AND drivers/leds/
+          while read -r f; do
+            case "$f" in
+              *.h)
+                rel="${f#$J2/}"
+                mkdir -p "$J3/$(dirname "$rel")"
+                cp "$f" "$J3/$rel"
+                cp "$f" "$J3/drivers/leds/$(basename "$f")"
+                echo "Copied header: $rel -> drivers/leds/$(basename "$f")"
+                ;;
+            esac
+          done < /tmp/sg_files.txt
 
-          # 3. Inspect driver includes & DT compatible strings
+          # 3. Fail fast with full diagnostics if leds-an30259a_reg.h is still missing
+          if [ ! -f "$J3/drivers/leds/leds-an30259a_reg.h" ]; then
+            echo "=== ERROR: leds-an30259a_reg.h NOT FOUND ANYWHERE IN j2xlte ==="
+            echo "--- Files in j2xlte/drivers/leds/ ---"
+            ls -la "$J2/drivers/leds/"
+            echo "--- j2xlte/drivers/leds/Makefile matches ---"
+            grep -nE "an30259a|smartglow|Squricle|AN30259A|SMARTGLOW" "$J2/drivers/leds/Makefile" || true
+            echo "--- Top 50 lines of leds-an30259a-smartglow.c ---"
+            head -n 50 "$J2/drivers/leds/leds-an30259a-smartglow.c"
+            exit 1
+          fi
+
+          # 4. Inspect driver includes & DT compatible strings
           echo "=== Driver includes ==="
           grep -n "^#include" "$J3/drivers/leds/leds-an30259a-smartglow.c" || true
           echo "=== Driver compatible / sec_class refs ==="
           grep -nE "compatible|of_match_table|sec_class|sec_device_create" "$J3/drivers/leds/leds-an30259a-smartglow.c" | head -n 30 || true
 
-          # 4. Detect exact Makefile line & CONFIG_* symbol from j2xlte
+          # 5. Detect exact Makefile line & CONFIG_* symbol from j2xlte
           MK_LINE=$(grep "leds-an30259a-smartglow" "$J2/drivers/leds/Makefile" | head -n 1 || true)
           echo "Detected Makefile line: $MK_LINE"
           CFG=$(echo "$MK_LINE" | sed -n 's/.*$(\(CONFIG_[A-Za-z0-9_]*\)).*/\1/p')
@@ -69,12 +89,12 @@ jobs:
           echo "Detected config symbol: $CFG"
           echo "SMARTGLOW_CFG=$CFG" >> "$GITHUB_ENV"
 
-          # 5. Wire into sharkls drivers/leds/Makefile
+          # 6. Wire into sharkls drivers/leds/Makefile
           if ! grep -q "leds-an30259a-smartglow" "$J3/drivers/leds/Makefile"; then
             echo "$MK_LINE" >> "$J3/drivers/leds/Makefile"
           fi
 
-          # 6. Wire into sharkls drivers/leds/Kconfig
+          # 7. Wire into sharkls drivers/leds/Kconfig
           SYM="${CFG#CONFIG_}"
           python3 - "$J3/drivers/leds/Kconfig" "$SYM" << 'PYEOF'
           import sys
@@ -97,10 +117,6 @@ jobs:
                   f.write(text)
           PYEOF
 
-          # 7. Check other references to this CONFIG symbol in j2xlte
-          echo "=== Other references to $SYM in j2xlte ==="
-          grep -rn "$SYM" "$J2/drivers/" "$J2/arch/arm/" "$J2/include/" 2>/dev/null | head -n 30 || true
-
       - name: Configure and compile zImage
         run: |
           set -e
@@ -113,6 +129,11 @@ jobs:
           make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" olddefconfig
           grep -i "SMARTGLOW" ~/kernel-j3xlte/.config
 
+          echo "=== Fast test-compile of Smart Glow driver only ==="
+          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" prepare scripts
+          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" drivers/leds/leds-an30259a-smartglow.o
+
+          echo "=== Full zImage build ==="
           set +e
           set -o pipefail
           make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" -j$(nproc) zImage 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
