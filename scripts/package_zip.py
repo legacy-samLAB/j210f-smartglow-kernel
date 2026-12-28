@@ -17,27 +17,38 @@ ui_print() {
     echo "ui_print" > /proc/self/fd/$OUTFD
 }
 
+abort() {
+    ui_print "! ERROR: $1"
+    exit 1
+}
+
 ui_print "***************************************"
 ui_print " Smart Glow Suite - SM-J210F (LOS 16)  "
 ui_print "***************************************"
 
-mount /system 2>/dev/null || mount -o rw /dev/block/mmcblk0p25 /system
+ui_print "- Mounting /system..."
+mount /system 2>/dev/null || mount -t ext4 -o rw /dev/block/mmcblk0p25 /system 2>/dev/null
 mount -o remount,rw /system 2>/dev/null
+[ -d /system/bin ] || abort "/system is not mounted"
+touch /system/.sg_write_test 2>/dev/null || abort "/system is read-only"
+rm -f /system/.sg_write_test
 
 TMPDIR=/tmp/smartglow_install
 rm -rf "$TMPDIR" && mkdir -p "$TMPDIR"
-unzip -o "$ZIPFILE" "system/*" -d "$TMPDIR" >/dev/null || {
-    ui_print "! Failed to extract archive"
-    exit 1
-}
+
+ui_print "- Extracting package..."
+unzip -o "$ZIPFILE" -d "$TMPDIR" >/dev/null 2>&1 || abort "unzip failed"
+[ -f "$TMPDIR/system/app/SmartGlow/SmartGlow.apk" ] || abort "SmartGlow.apk missing after extract"
+[ -f "$TMPDIR/system/bin/smartglow-bridge" ] || abort "smartglow-bridge missing after extract"
 
 mkdir -p /system/lib/modules /system/bin /system/etc/init /system/addon.d /system/app/SmartGlow
 
-cp "$TMPDIR/system/lib/modules/leds-an30259a-smartglow.ko" /system/lib/modules/
-cp "$TMPDIR/system/bin/smartglow-bridge" /system/bin/
-cp "$TMPDIR/system/etc/init/init.smartglow.rc" /system/etc/init/
-cp "$TMPDIR/system/addon.d/90-smartglow.sh" /system/addon.d/
-cp "$TMPDIR/system/app/SmartGlow/SmartGlow.apk" /system/app/SmartGlow/
+ui_print "- Copying files to /system..."
+cp -f "$TMPDIR/system/lib/modules/leds-an30259a-smartglow.ko" /system/lib/modules/ || abort "copy .ko failed"
+cp -f "$TMPDIR/system/bin/smartglow-bridge" /system/bin/ || abort "copy bridge failed"
+cp -f "$TMPDIR/system/etc/init/init.smartglow.rc" /system/etc/init/ || abort "copy init.rc failed"
+cp -f "$TMPDIR/system/addon.d/90-smartglow.sh" /system/addon.d/ || abort "copy addon.d failed"
+cp -f "$TMPDIR/system/app/SmartGlow/SmartGlow.apk" /system/app/SmartGlow/ || abort "copy APK failed"
 
 chmod 0644 /system/lib/modules/leds-an30259a-smartglow.ko
 chmod 0755 /system/bin/smartglow-bridge
@@ -53,14 +64,19 @@ chcon u:object_r:system_file:s0 /system/addon.d/90-smartglow.sh 2>/dev/null || t
 chcon u:object_r:system_file:s0 /system/app/SmartGlow 2>/dev/null || true
 chcon u:object_r:system_file:s0 /system/app/SmartGlow/SmartGlow.apk 2>/dev/null || true
 
-# Clean up any earlier manual Smart Glow entries in init.j2xlte_portfix.rc
 PORTFIX=/system/etc/init/init.j2xlte_portfix.rc
 if [ -f "$PORTFIX" ]; then
     sed -i '/leds-an30259a-smartglow\\.ko/d; /smartglow\\/animate/d' "$PORTFIX"
 fi
 
+[ -f /system/app/SmartGlow/SmartGlow.apk ] || abort "APK verify failed"
+[ -f /system/bin/smartglow-bridge ] || abort "bridge verify failed"
+[ -f /system/etc/init/init.smartglow.rc ] || abort "init.rc verify failed"
+
 rm -rf "$TMPDIR"
+sync
 umount /system 2>/dev/null
+ui_print "- Verified all 5 files in /system."
 ui_print "- Smart Glow installed. Reboot to activate."
 exit 0
 """
