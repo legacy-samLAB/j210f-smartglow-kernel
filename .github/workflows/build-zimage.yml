@@ -1,0 +1,56 @@
+name: Build j3xlte zImage with Smart Glow
+
+on:
+  workflow_dispatch:
+    inputs:
+      sharkls_branch:
+        description: "Optional branch for android_kernel_samsung_sharkls (leave blank for default)"
+        required: false
+        default: ""
+
+jobs:
+  inspect-and-test:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential flex git \
+            libncurses-dev libssl-dev lzop unzip zip curl
+
+      - name: Clone ARM32 GCC 4.9 toolchain
+        run: |
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git ~/gcc49
+
+      - name: Clone sharkls and j2xlte kernel sources
+        run: |
+          if [ -n "${{ github.event.inputs.sharkls_branch }}" ]; then
+            git clone --depth=1 -b "${{ github.event.inputs.sharkls_branch }}" https://git.pawlick.ing/kangenterprises/android_kernel_samsung_sharkls.git ~/kernel-j3xlte
+          else
+            git clone --depth=1 https://git.pawlick.ing/kangenterprises/android_kernel_samsung_sharkls.git ~/kernel-j3xlte
+          fi
+          git clone --depth=1 https://github.com/naimrlet/android_kernel_samsung_j2xlte.git ~/kernel-j2xlte
+
+      - name: Inspect Smart Glow files in j2xlte
+        run: |
+          cd ~/kernel-j2xlte
+          echo "=== FILES NAMED SMARTGLOW / LED ==="
+          find drivers/ include/ arch/arm/ -iname "*glow*" -o -iname "*smart*" 2>/dev/null | head -n 40
+          echo "=== GREP SMARTGLOW IN DRIVERS & INCLUDE ==="
+          grep -rn -i "smartglow" drivers/ include/ 2>/dev/null | head -n 80 || true
+          echo "=== GREP SMARTGLOW IN DTS ==="
+          grep -rn -i -A 20 "smartglow" arch/arm/boot/dts/ 2>/dev/null | head -n 80 || true
+          echo "=== LED CONFIGS IN J2XLTE DEFCONFIGS ==="
+          grep -rn -iE "SMARTGLOW|LEDS_" arch/arm/configs/ 2>/dev/null | grep -i "j2" | head -n 40 || true
+
+      - name: Test baseline zImage compile (sharkls + j3xlte_config)
+        run: |
+          cp "$GITHUB_WORKSPACE/j3xlte_config" ~/kernel-j3xlte/.config
+          export ARCH=arm
+          export CROSS_COMPILE="$HOME/gcc49/bin/arm-linux-androideabi-"
+          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" olddefconfig
+          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" -j$(nproc) zImage
+          ls -lh ~/kernel-j3xlte/arch/arm/boot/zImage
