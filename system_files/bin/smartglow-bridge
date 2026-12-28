@@ -1,10 +1,9 @@
 #!/system/bin/sh
-NODE="/sys/class/leds/smartglow/animate"
 IFS= read -r raw || exit 0
 line=$(printf '%s' "$raw" | tr -d '\r')
 
 if [ "$line" = "PING" ]; then
-    if [ -w "$NODE" ]; then
+    if [ "$(getprop debug.smartglow.ready)" = "1" ]; then
         printf 'PONG OK\n'
     else
         printf 'PONG NO_NODE\n'
@@ -24,8 +23,9 @@ case "$line" in
 esac
 
 if [ "$valid" = "1" ]; then
-    if [ -w "$NODE" ]; then
-        printf '%s\n' "$line" > "$NODE"
+    if [ "$(getprop debug.smartglow.ready)" = "1" ]; then
+        setprop debug.smartglow.cmd "$line"
+        setprop debug.smartglow.trigger 1
         printf 'OK\n'
     else
         printf 'ERR NO_NODE\n'
