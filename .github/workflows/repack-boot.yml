@@ -16,24 +16,43 @@ jobs:
       - name: Checkout builder repo
         uses: actions/checkout@v4
 
-      - name: Download boot_j2dt.img and zImage
+      - name: Download boot_j2dt_live.img and zImage
         run: |
           set -e
           mkdir -p /tmp/boot
 
-          # Grab base boot_j2dt.img from release "base-boot"
+          ASSETS=$(gh release view base-boot \
+            --repo "${{ github.repository }}" \
+            --json assets \
+            --jq '.assets[].name')
+          echo "=== Assets in base-boot ==="
+          echo "${ASSETS:-<none>}"
+
+          BOOT_NAME=$(printf '%s\n' "$ASSETS" | grep -x "boot_j2dt_live.img" || true)
+          if [ -z "$BOOT_NAME" ]; then
+            BOOT_NAME=$(printf '%s\n' "$ASSETS" | grep -iE '\.img$' | grep -vi '_glow' | head -n 1 || true)
+          fi
+          if [ -z "$BOOT_NAME" ]; then
+            echo "ERROR: No base .img asset found in release 'base-boot'."
+            exit 1
+          fi
+
+          echo "Downloading base boot image: $BOOT_NAME"
           gh release download base-boot \
             --repo "${{ github.repository }}" \
-            --pattern "boot_j2dt.img" \
+            --pattern "$BOOT_NAME" \
             --dir /tmp/boot
+          echo "BOOT_IMG=/tmp/boot/$BOOT_NAME" >> "$GITHUB_ENV"
 
-          # Use zImage from release "base-boot" if present; otherwise grab latest zImage-smartglow artifact
-          gh release download base-boot \
-            --repo "${{ github.repository }}" \
-            --pattern "zImage" \
-            --dir /tmp/boot 2>/dev/null || true
-
-          if [ ! -f /tmp/boot/zImage ]; then
+          # Use zImage from base-boot if present; otherwise pull latest zImage-smartglow artifact
+          if printf '%s\n' "$ASSETS" | grep -qx "zImage"; then
+            echo "Downloading zImage from base-boot..."
+            gh release download base-boot \
+              --repo "${{ github.repository }}" \
+              --pattern "zImage" \
+              --dir /tmp/boot
+          else
+            echo "Pulling latest zImage-smartglow artifact from build-zimage.yml..."
             RUN_ID=$(gh run list \
               --repo "${{ github.repository }}" \
               --workflow="build-zimage.yml" \
@@ -51,14 +70,31 @@ jobs:
               -D /tmp/boot
           fi
 
+          ZIMAGE_PATH=$(find /tmp/boot -maxdepth 3 -type f -name "zImage" | head -n 1 || true)
+          if [ -z "$ZIMAGE_PATH" ] || [ ! -f "$ZIMAGE_PATH" ]; then
+            echo "ERROR: zImage not found after download."
+            ls -laR /tmp/boot
+            exit 1
+          fi
+          echo "ZIMAGE_PATH=$ZIMAGE_PATH" >> "$GITHUB_ENV"
           ls -lh /tmp/boot
 
-      - name: Repack boot image (keep J2 DTB and ramdisk untouched)
+      - name: Repack boot image and verify size
         run: |
+          set -e
           python3 "$GITHUB_WORKSPACE/repack_boot.py" \
-            /tmp/boot/boot_j2dt.img \
-            /tmp/boot/zImage \
+            "$BOOT_IMG" \
+            "$ZIMAGE_PATH" \
             /tmp/boot/boot_j2dt_glow.img
+
+          SIZE=$(stat -c%s /tmp/boot/boot_j2dt_glow.img)
+          echo "Repacked size: $SIZE bytes (KERNEL partition limit: 20971520 bytes)"
+          if [ "$SIZE" -gt 20971520 ]; then
+            echo "ERROR: boot_j2dt_glow.img exceeds the 20971520-byte KERNEL partition."
+            exit 1
+          fi
+
+          python3 -c 'import pathlib; b=pathlib.Path("/tmp/boot/boot_j2dt_glow.img").read_bytes()[:8]; assert b==b"ANDROID!", f"Bad magic: {b!r}"; print("Header check OK:", b)'
 
       - name: Upload repacked boot image artifact
         uses: actions/upload-artifact@v4
@@ -74,10 +110,10 @@ jobs:
             gh release create "$TAG" \
               --repo "${{ github.repository }}" \
               --title "Smart Glow Repacked Boot Image" \
-              --notes "boot_j2dt_glow.img with AN30259A zImage swapped in; J2 DTB and ramdisk untouched."
+              --notes "boot_j2dt_glow.img repacked from live KERNEL dump with AN30259A zImage; J2 DTB and ramdisk untouched."
           fi
           gh release upload "$TAG" \
             --repo "${{ github.repository }}" \
             /tmp/boot/boot_j2dt_glow.img \
-            /tmp/boot/zImage \
+            "$ZIMAGE_PATH" \
             --clobber
