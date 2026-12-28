@@ -1,0 +1,83 @@
+name: Repack boot_j2dt.img with Smart Glow zImage
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  repack:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Download boot_j2dt.img and zImage
+        run: |
+          set -e
+          mkdir -p /tmp/boot
+
+          # Grab base boot_j2dt.img from release "base-boot"
+          gh release download base-boot \
+            --repo "${{ github.repository }}" \
+            --pattern "boot_j2dt.img" \
+            --dir /tmp/boot
+
+          # Use zImage from release "base-boot" if present; otherwise grab latest zImage-smartglow artifact
+          gh release download base-boot \
+            --repo "${{ github.repository }}" \
+            --pattern "zImage" \
+            --dir /tmp/boot 2>/dev/null || true
+
+          if [ ! -f /tmp/boot/zImage ]; then
+            RUN_ID=$(gh run list \
+              --repo "${{ github.repository }}" \
+              --workflow="build-zimage.yml" \
+              --status=success \
+              --limit 1 \
+              --json databaseId \
+              --jq '.[0].databaseId')
+            if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+              echo "ERROR: No successful build-zimage.yml run found."
+              exit 1
+            fi
+            gh run download "$RUN_ID" \
+              --repo "${{ github.repository }}" \
+              -n zImage-smartglow \
+              -D /tmp/boot
+          fi
+
+          ls -lh /tmp/boot
+
+      - name: Repack boot image (keep J2 DTB and ramdisk untouched)
+        run: |
+          python3 "$GITHUB_WORKSPACE/repack_boot.py" \
+            /tmp/boot/boot_j2dt.img \
+            /tmp/boot/zImage \
+            /tmp/boot/boot_j2dt_glow.img
+
+      - name: Upload repacked boot image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-j2dt-smartglow
+          path: /tmp/boot/boot_j2dt_glow.img
+
+      - name: Publish to smartglow-boot Release
+        run: |
+          set -e
+          TAG="smartglow-boot"
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Smart Glow Repacked Boot Image" \
+              --notes "boot_j2dt_glow.img with AN30259A zImage swapped in; J2 DTB and ramdisk untouched."
+          fi
+          gh release upload "$TAG" \
+            --repo "${{ github.repository }}" \
+            /tmp/boot/boot_j2dt_glow.img \
+            /tmp/boot/zImage \
+            --clobber
