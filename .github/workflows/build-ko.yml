@@ -1,0 +1,84 @@
+name: Build Smart Glow .ko module (no flash)
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build-ko:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential flex git \
+            libncurses5-dev libssl-dev lzop unzip zip curl python3
+
+      - name: Clone ARM32 GCC 4.9 and kernel sources
+        run: |
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git ~/gcc49
+          git clone --depth=1 https://git.pawlick.ing/kangenterprises/android_kernel_samsung_sharkls.git ~/kernel-j3xlte
+          git clone --depth=1 https://github.com/naimrlet/android_kernel_samsung_j2xlte.git ~/kernel-j2xlte
+
+      - name: Prepare clean sharkls tree and Module.symvers
+        run: |
+          set -e
+          cp "$GITHUB_WORKSPACE/j3xlte_config" ~/kernel-j3xlte/.config
+          export ARCH=arm
+          export CROSS_COMPILE="$HOME/gcc49/bin/arm-linux-androideabi-"
+          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" olddefconfig
+          make -C ~/kernel-j3xlte HOSTCFLAGS="-fcommon" -j$(nproc) vmlinux modules
+          ls -lh ~/kernel-j3xlte/Module.symvers
+
+      - name: Patch and compile out-of-tree leds-an30259a-smartglow.ko
+        run: |
+          set -e
+          J2=~/kernel-j2xlte
+          MOD=/tmp/smartglow-mod
+          mkdir -p "$MOD/include"
+
+          cp "$J2/drivers/leds/leds-an30259a-smartglow.c" "$MOD/"
+
+          find "$J2" \( -path "$J2/.git" -o -path "$J2/include/config" -o -path "$J2/include/generated" \) -prune -o \
+            -type f \( -iname "*an30259a*.h" -o -iname "*smartglow*.h" \) -print | while read -r f; do
+              rel="${f#$J2/}"
+              mkdir -p "$MOD/$(dirname "$rel")"
+              cp "$f" "$MOD/$rel"
+              cp "$f" "$MOD/$(basename "$f")"
+          done
+
+          python3 - "$MOD/leds-an30259a-smartglow.c" << 'PYEOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="ignore").read()
+          assert 'enum an30259a_led_channel ch;' in s
+          s = s.replace('enum an30259a_led_channel ch;', 'enum an30259a_led_channel ch = LED_R;', 1)
+          s = s.replace(
+              'of_property_read_string_index(np, "an30259a,led-name", ch,',
+              'of_property_read_string_index(np, "an30259a,led-name", 0,',
+              1
+          )
+          s = s.replace('\tint ch;\n', '\tint ch = LED_R;\n', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("Patched uninitialized ch bugs successfully.")
+          PYEOF
+
+          cat << 'EOF' > "$MOD/Makefile"
+          obj-m += leds-an30259a-smartglow.o
+          ccflags-y += -I$(src) -I$(src)/include
+          EOF
+
+          export ARCH=arm
+          export CROSS_COMPILE="$HOME/gcc49/bin/arm-linux-androideabi-"
+          make -C ~/kernel-j3xlte M="$MOD" HOSTCFLAGS="-fcommon" modules
+
+          strings "$MOD/leds-an30259a-smartglow.ko" | grep -E "^vermagic="
+          ls -lh "$MOD/leds-an30259a-smartglow.ko"
+
+      - name: Upload .ko artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartglow-ko
+          path: /tmp/smartglow-mod/leds-an30259a-smartglow.ko
