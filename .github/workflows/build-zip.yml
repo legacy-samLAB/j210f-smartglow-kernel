@@ -1,0 +1,64 @@
+name: Build Smart Glow TWRP ZIP
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      apk_tag:
+        description: 'APK release tag to bundle (leave empty for latest)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  APP_REPO: "anemia004/j210f-smartglow-los16"
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download SmartGlow.apk from APK Repo Release
+        env:
+          APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          APK_TAG: ${{ github.event.inputs.apk_tag }}
+        run: |
+          mkdir -p prebuilt
+          if [ -n "$APP_REPO_TOKEN" ]; then
+            if [ -n "$APK_TAG" ]; then
+              GH_TOKEN="$APP_REPO_TOKEN" gh release download "$APK_TAG" --repo "$APP_REPO" --pattern "SmartGlow.apk" --dir prebuilt --clobber
+            else
+              GH_TOKEN="$APP_REPO_TOKEN" gh release download --repo "$APP_REPO" --pattern "SmartGlow.apk" --dir prebuilt --clobber
+            fi
+          else
+            if [ -n "$APK_TAG" ]; then
+              URL="https://github.com/${APP_REPO}/releases/download/${APK_TAG}/SmartGlow.apk"
+            else
+              URL="https://github.com/${APP_REPO}/releases/latest/download/SmartGlow.apk"
+            fi
+            curl -fSL "$URL" -o prebuilt/SmartGlow.apk
+          fi
+          ls -lh prebuilt/SmartGlow.apk
+
+      - name: Package TWRP Flashable ZIP
+        run: python3 scripts/package_zip.py
+
+      - name: Upload ZIP Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: SmartGlow-j2xlte-LOS16-ZIP
+          path: dist/SmartGlow-j2xlte-LOS16.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, ':release')
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          name: Smart Glow TWRP ZIP ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          files: dist/SmartGlow-j2xlte-LOS16.zip

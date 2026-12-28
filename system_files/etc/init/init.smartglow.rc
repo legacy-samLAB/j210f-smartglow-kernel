@@ -1,0 +1,11 @@
+# Smart Glow AN30259A loader and loopback bridge for SM-J210F (LineageOS 16.0)
+service smartglow_bridge /system/bin/toybox nc -s 127.0.0.1 -p 41937 -L /system/bin/smartglow-bridge
+    class late_start
+    user root
+    group root inet
+    seclabel u:r:su:s0
+    disabled
+
+on property:sys.boot_completed=1
+    exec - root root -- /system/bin/insmod /system/lib/modules/leds-an30259a-smartglow.ko
+    start smartglow_bridge

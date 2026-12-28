@@ -1,0 +1,35 @@
+#!/system/bin/sh
+NODE="/sys/class/leds/smartglow/animate"
+IFS= read -r raw || exit 0
+line=$(printf '%s' "$raw" | tr -d '\r')
+
+if [ "$line" = "PING" ]; then
+    if [ -w "$NODE" ]; then
+        printf 'PONG OK\n'
+    else
+        printf 'PONG NO_NODE\n'
+    fi
+    exit 0
+fi
+
+valid=0
+case "$line" in
+    "0")
+        valid=1
+        ;;
+    [Aa1234]" "*|[Ff]" "*)
+        bad=$(printf '%s' "$line" | tr -d '0-9A-Fa-f ')
+        [ -z "$bad" ] && valid=1
+        ;;
+esac
+
+if [ "$valid" = "1" ]; then
+    if [ -w "$NODE" ]; then
+        printf '%s\n' "$line" > "$NODE"
+        printf 'OK\n'
+    else
+        printf 'ERR NO_NODE\n'
+    fi
+else
+    printf 'ERR BAD_CMD\n'
+fi
