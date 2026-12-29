@@ -16,10 +16,12 @@ Enables the rear **Smart Glow (AN30259A)** LED ring on the **SM-J210F (`j2xlte`)
 3. Flash the ZIP.
 4. Reboot to system and open the **Smart Glow** app.
 
-## Credits
+## Credits & Sources
 
-- **[kebabenjoyer62](https://xdaforums.com/m/kebabenjoyer62.13520055/)** — Original `j3xlte` LineageOS 16.0 port used as the base.
-- **anemia004** — Smart Glow module, bridge, installer, and companion app.
+- **anemia004** — Smart Glow kernel module port & build, SELinux-safe bridge, `init` boot setup, `addon.d` script, TWRP flashable installer, and companion app with Quick Settings tiles.
+- **[kebabenjoyer62](https://xdaforums.com/m/kebabenjoyer62.13520055/)** — Original `j3xlte` LineageOS 16.0 kernel base that made porting and running this on `j2xlte` possible.
+- **[kangenterprises](https://git.pawlick.ing/kangenterprises)** — Source reference.
+- **[naimrlet/android_kernel_samsung_j2xlte](https://github.com/naimrlet/android_kernel_samsung_j2xlte)** — `j2xlte` kernel source reference.
 
 ## License
 
